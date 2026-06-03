@@ -1,0 +1,993 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>MsgPack Decoder / Encoder</title>
+<style>
+  :root {
+    --bg:        #0d1117;
+    --surface:   #161b22;
+    --border:    #30363d;
+    --accent:    #58a6ff;   /* blue  */
+    --green:     #3fb950;
+    --red:       #f85149;
+    --yellow:    #d29922;
+    --purple:    #bc8cff;
+    --orange:    #f0883e;
+    --teal:      #39d353;
+    --text:      #e6edf3;
+    --muted:     #8b949e;
+    --font-mono: 'Cascadia Code','Fira Code','Consolas',monospace;
+
+    /* field colour roles */
+    --col-msgpack-key:   #79c0ff;   /* original msgpack field name   — blue   */
+    --col-msgpack-val:   #a5d6ff;   /* original msgpack scalar value — light  */
+    --col-meta-key:      #6e7681;   /* _underscore internal key      — grey   */
+    --col-meta-val:      #484f58;   /* _underscore internal value    — dark   */
+    --col-preview-key:   #f0883e;   /* "preview" editable binary     — orange */
+    --col-preview-val:   #ffa657;   /* preview value text            — amber  */
+    --col-json-key:      #7ee787;   /* "json" embedded editable JSON — green  */
+    --col-json-val:      #a5f3a5;   /* json value text               — lt grn */
+    --col-hex-key:       #6e7681;   /* "hex" dump                    — grey   */
+    --col-string:        #a8ff78;   /* string values                 — lime   */
+    --col-number:        #f69d50;   /* number values                 — orange */
+    --col-bool:          #ff7b72;   /* boolean / null                — red    */
+    --col-brace:         #8b949e;   /* brackets / punctuation        — muted  */
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    font-size: 14px;
+    min-height: 100vh;
+  }
+
+  header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 10px 20px;
+    display: flex;
+    align-items: center;
+    gap: 14px;
+    flex-wrap: wrap;
+  }
+  header h1 { font-size: 15px; font-weight: 700; color: var(--accent); white-space: nowrap; }
+
+  /* ── colour legend ── */
+  .legend {
+    display: flex;
+    gap: 10px;
+    flex-wrap: wrap;
+    align-items: center;
+    font-size: 11px;
+    margin-left: auto;
+  }
+  .legend-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    cursor: default;
+    position: relative;
+  }
+  .legend-dot {
+    width: 9px; height: 9px;
+    border-radius: 50%;
+    flex-shrink: 0;
+  }
+  .legend-item .tip {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 50%;
+    transform: translateX(-50%);
+    background: #21262d;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: var(--text);
+    white-space: nowrap;
+    z-index: 100;
+    pointer-events: none;
+    line-height: 1.5;
+  }
+  .legend-item:hover .tip { display: block; }
+
+  /* ── layout ── */
+  .layout {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr auto;
+    height: calc(100vh - 53px);
+  }
+  .panel {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .panel:nth-child(2) { border-right: none; }
+  .panel-header {
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    padding: 7px 14px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  .panel-header h2 { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+  .badge { font-size: 10px; padding: 1px 7px; border-radius: 10px; font-weight: 700; }
+  .badge-blue   { background: #1f3a5f; color: var(--accent); }
+  .badge-green  { background: #1a3a25; color: var(--green); }
+  .badge-yellow { background: #3a2f1a; color: var(--yellow); }
+  .panel-body { flex: 1; display: flex; flex-direction: column; overflow: hidden; padding: 10px; gap: 8px; }
+
+  textarea {
+    width: 100%;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    padding: 10px 12px;
+    resize: none;
+    outline: none;
+    transition: border-color .15s;
+  }
+  textarea:focus { border-color: var(--accent); }
+  #input-b64  { flex: 0 0 88px; }
+  #edit-json  { flex: 1; min-height: 0; }
+  #output-b64 { flex: 0 0 70px; }
+
+  /* ── coloured JSON tree ── */
+  .json-tree {
+    flex: 1;
+    overflow: auto;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 10px 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.65;
+    white-space: pre;
+    min-height: 0;
+  }
+  .jt-brace    { color: var(--col-brace); }
+  .jt-comma    { color: var(--col-brace); }
+  .jt-colon    { color: var(--col-brace); }
+
+  /* keys by role */
+  .jt-key-msg     { color: var(--col-msgpack-key); font-weight: 600; }
+  .jt-key-meta    { color: var(--col-meta-key); }
+  .jt-key-preview { color: var(--col-preview-key); font-weight: 600; }
+  .jt-key-json    { color: var(--col-json-key);    font-weight: 600; }
+  .jt-key-hex     { color: var(--col-hex-key); }
+
+  /* values by type */
+  .jt-val-string  { color: var(--col-string); }
+  .jt-val-number  { color: var(--col-number); }
+  .jt-val-bool    { color: var(--col-bool); }
+  .jt-val-null    { color: var(--col-bool); }
+
+  /* meta value (internal, dimmed) */
+  .jt-val-meta    { color: var(--col-meta-val); }
+
+  /* preview value (editable binary, amber) */
+  .jt-val-preview { color: var(--col-preview-val); }
+
+  /* json value (editable embedded JSON, green) */
+  .jt-val-json    { color: var(--col-json-val); }
+
+  /* inline annotation chips */
+  .jt-ann {
+    display: inline-block;
+    font-size: 9px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    border-radius: 3px;
+    padding: 0 4px;
+    margin-left: 6px;
+    vertical-align: middle;
+    line-height: 14px;
+    cursor: default;
+    position: relative;
+  }
+  .jt-ann-msg     { background: #1f3a5f; color: var(--col-msgpack-key); }
+  .jt-ann-meta    { background: #21262d; color: var(--col-meta-key); }
+  .jt-ann-preview { background: #3a2314; color: var(--col-preview-key); }
+  .jt-ann-json    { background: #1a3a1f; color: var(--col-json-key); }
+  .jt-ann-hex     { background: #21262d; color: var(--col-hex-key); }
+
+  .jt-ann .tip {
+    display: none;
+    position: absolute;
+    bottom: calc(100% + 6px);
+    left: 0;
+    background: #21262d;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-size: 11px;
+    color: var(--text);
+    white-space: nowrap;
+    z-index: 200;
+    font-weight: 400;
+    text-transform: none;
+    letter-spacing: 0;
+    pointer-events: none;
+    line-height: 1.5;
+  }
+  .jt-ann:hover .tip { display: block; }
+
+  /* ── edit-box annotation bar ── */
+  .edit-ann-bar {
+    flex-shrink: 0;
+    background: #161b22;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 12px;
+    font-size: 11px;
+    line-height: 1.7;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .edit-ann-bar .ea-row { display: flex; align-items: flex-start; gap: 8px; }
+  .ea-swatch {
+    width: 10px; height: 10px;
+    border-radius: 2px;
+    flex-shrink: 0;
+    margin-top: 2px;
+  }
+  .ea-label { font-weight: 700; white-space: nowrap; }
+  .ea-desc  { color: var(--muted); }
+
+  /* ── shared row/tab/field styles ── */
+  .row { display: flex; gap: 8px; align-items: center; flex-shrink: 0; }
+  .row-end { justify-content: flex-end; }
+  button {
+    background: var(--accent); color: #fff; border: none;
+    border-radius: 6px; padding: 5px 13px;
+    font-size: 12px; font-weight: 600; cursor: pointer; transition: opacity .15s;
+  }
+  button:hover { opacity: .83; }
+  button.secondary { background: var(--surface); border: 1px solid var(--border); color: var(--text); }
+  button.green  { background: #196c2e; }
+  .copy-btn {
+    background: none; border: 1px solid var(--border); color: var(--muted);
+    padding: 2px 8px; font-size: 11px; border-radius: 4px; cursor: pointer;
+  }
+  .copy-btn:hover { color: var(--text); border-color: var(--muted); }
+
+  /* ── \xNN byte spans in preview ── */
+  .px-byte {
+    color: var(--col-preview-val);
+    cursor: pointer;
+    border-radius: 2px;
+    transition: background .1s;
+  }
+  .px-byte:hover { background: #3a2314; }
+  .px-byte.pinned { background: #3a2314; outline: 1px solid var(--col-preview-key); }
+
+  /* floating hex popup */
+  #hex-popup {
+    position: fixed;
+    display: none;
+    background: #21262d;
+    border: 1px solid var(--col-preview-key);
+    border-radius: 7px;
+    padding: 10px 14px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text);
+    z-index: 9999;
+    pointer-events: auto;
+    box-shadow: 0 6px 24px rgba(0,0,0,.6);
+    white-space: nowrap;
+    min-width: 280px;
+  }
+  #hex-popup .hp-row { display: flex; gap: 16px; align-items: baseline; }
+  #hex-popup .hp-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+  #hex-popup .hp-hex   { color: var(--col-preview-key); font-size: 15px; font-weight: 700; letter-spacing: .15em; }
+  #hex-popup .hp-dec   { color: var(--yellow); }
+  #hex-popup .hp-esc   { color: var(--muted); font-size: 11px; }
+  #hex-popup .hp-ascii { color: var(--col-preview-val); }
+
+  .status-bar {
+    grid-column: 1 / -1;
+    background: var(--surface);
+    border-top: 1px solid var(--border);
+    padding: 4px 14px;
+    font-size: 11px; color: var(--muted);
+    display: flex; gap: 16px; align-items: center; flex-shrink: 0;
+  }
+  .status-bar .ok  { color: var(--green); }
+  .status-bar .err { color: var(--red); }
+
+  .hex-view {
+    font-family: var(--font-mono); font-size: 11px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 8px 10px; overflow-y: auto; color: var(--muted);
+    flex: 0 0 72px; word-break: break-all; line-height: 1.6;
+  }
+  .hex-view span { color: var(--yellow); }
+
+  .tabs { display: flex; border-bottom: 1px solid var(--border); flex-shrink: 0; }
+  .tab {
+    padding: 5px 14px; font-size: 12px; cursor: pointer;
+    border-bottom: 2px solid transparent; color: var(--muted); user-select: none;
+  }
+  .tab.active { color: var(--accent); border-color: var(--accent); }
+  .tab-content { display: none; flex: 1; flex-direction: column; overflow: hidden; }
+  .tab-content.active { display: flex; }
+
+  .layer-list { display: flex; flex-direction: column; gap: 5px; overflow-y: auto; flex: 1; }
+  .layer-item {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 6px;
+    padding: 7px 10px; display: flex; align-items: center; gap: 8px;
+    cursor: default; transition: border-color .15s;
+  }
+  .layer-item:hover { border-color: var(--accent); }
+  .layer-item .layer-name { font-weight: 700; font-size: 12px; flex: 0 0 90px; color: var(--col-msgpack-key); }
+  .layer-item .layer-type { color: var(--muted); font-size: 11px; flex-shrink: 0; }
+  .layer-item .layer-val {
+    font-family: var(--font-mono); font-size: 11px; color: var(--col-string);
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1;
+  }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>MsgPack Decoder / Encoder</h1>
+
+  <div class="legend">
+    <div class="legend-item">
+      <div class="legend-dot" style="background:var(--col-msgpack-key)"></div>
+      <span style="color:var(--col-msgpack-key)">Msgpack field</span>
+      <div class="tip">Original field name decoded from the msgpack message.<br>These keys came directly from the wire.</div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-dot" style="background:var(--col-preview-key)"></div>
+      <span style="color:var(--col-preview-key)">preview</span>
+      <div class="tip"><b>Editable binary string.</b><br>Non-ASCII bytes shown as \xNN.<br>Edit this to change raw binary data.<br>Length-prefix bytes are auto-corrected on encode.</div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-dot" style="background:var(--col-json-key)"></div>
+      <span style="color:var(--col-json-key)">json</span>
+      <div class="tip"><b>Editable embedded JSON.</b><br>This is JSON embedded inside a binary blob.<br>Edit freely — it gets spliced back into the<br>original binary envelope on encode.</div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-dot" style="background:var(--col-meta-key)"></div>
+      <span style="color:var(--col-meta-key)">_internal</span>
+      <div class="tip">Decoder bookkeeping fields (underscore prefix).<br>_raw_b64 — original bytes (lossless backup)<br>_key_order — original field ordering<br>_json_offset — byte offset of embedded JSON<br>_type — blob type marker<br><b>Do not delete these — they are needed for encode.</b></div>
+    </div>
+    <div class="legend-item">
+      <div class="legend-dot" style="background:var(--col-hex-key)"></div>
+      <span style="color:var(--col-hex-key)">hex</span>
+      <div class="tip">Raw hex dump of the blob bytes.<br>Edit as a hex string if you prefer byte-level control.</div>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+
+  <!-- LEFT: decode — spans both rows -->
+  <div class="panel" style="grid-row:1/3">
+    <div class="panel-header">
+      <h2>Decode</h2>
+      <span class="badge badge-blue">input</span>
+    </div>
+    <div class="panel-body">
+      <textarea id="input-b64" placeholder="Paste base64-encoded msgpack here…"></textarea>
+      <div class="row">
+        <button onclick="doDecode()">Decode →</button>
+        <button class="secondary" onclick="clearAll()">Clear</button>
+        <button class="secondary" onclick="loadExample()">Load Example</button>
+        <span id="decode-status" style="font-size:11px;color:var(--muted)"></span>
+      </div>
+
+      <div class="tabs">
+        <div class="tab active" onclick="switchTab('json-view')">Colour View</div>
+        <div class="tab" onclick="switchTab('hex-view')">Hex</div>
+        <div class="tab" onclick="switchTab('tree-view')">Fields</div>
+      </div>
+
+      <div id="json-view" class="tab-content active">
+        <div id="output-json" class="json-tree" style="flex:1">
+          <span style="color:var(--muted)">Decoded output will appear here…</span>
+        </div>
+        <div class="row row-end">
+          <button id="toggle-internal-btn" class="secondary copy-btn" onclick="toggleInternal()" title="Show/hide _underscore internal fields">Hide internal</button>
+          <button class="secondary copy-btn" onclick="copyRawJson()">Copy raw JSON</button>
+          <button onclick="sendToEditor()">Edit →</button>
+        </div>
+      </div>
+
+      <div id="hex-view" class="tab-content">
+        <div class="hex-view" id="hex-out"></div>
+        <div class="row row-end" style="margin-top:4px">
+          <span id="hex-bytes" style="font-size:11px;color:var(--muted)"></span>
+        </div>
+      </div>
+
+      <div id="tree-view" class="tab-content">
+        <div class="layer-list" id="field-list"></div>
+      </div>
+
+    </div>
+  </div>
+
+  <!-- RIGHT TOP: editor -->
+  <div class="panel">
+    <div class="panel-header">
+      <h2>Edit</h2>
+      <span class="badge badge-yellow">modify</span>
+    </div>
+    <div class="panel-body">
+      <textarea id="edit-json" placeholder="Click 'Edit →' to load decoded JSON here, then modify and click Encode…" spellcheck="false"></textarea>
+
+      <!-- annotation bar explaining the fields in the edit box -->
+      <div class="edit-ann-bar">
+        <div class="ea-row">
+          <div class="ea-swatch" style="background:var(--col-msgpack-key)"></div>
+          <span class="ea-label" style="color:var(--col-msgpack-key)">Blue keys</span>
+          <span class="ea-desc">— original msgpack fields. Edit values freely.</span>
+        </div>
+        <div class="ea-row">
+          <div class="ea-swatch" style="background:var(--col-preview-key)"></div>
+          <span class="ea-label" style="color:var(--col-preview-key)">"preview"</span>
+          <span class="ea-desc">— raw binary as text. Change ASCII strings here; <b>\xNN</b> = one byte. Length bytes auto-fixed.</span>
+        </div>
+        <div class="ea-row">
+          <div class="ea-swatch" style="background:var(--col-json-key)"></div>
+          <span class="ea-label" style="color:var(--col-json-key)">"json"</span>
+          <span class="ea-desc">— embedded JSON inside a binary blob. Edit the object directly.</span>
+        </div>
+        <div class="ea-row">
+          <div class="ea-swatch" style="background:var(--col-meta-key)"></div>
+          <span class="ea-label" style="color:var(--col-meta-key)">_underscore keys</span>
+          <span class="ea-desc">— decoder bookkeeping. <b>Do not remove</b> (_raw_b64, _key_order, _type, _json_offset).</span>
+        </div>
+      </div>
+
+      <div class="row">
+        <button class="green" onclick="doEncode()">Encode →</button>
+        <button class="secondary" onclick="formatEdit()">Format</button>
+        <button class="secondary copy-btn" onclick="copyText('edit-json')">Copy</button>
+        <span id="edit-status" style="font-size:11px;color:var(--muted)"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- RIGHT BOTTOM: output — compact strip -->
+  <div class="panel" style="max-height:145px; border-right:none">
+    <div class="panel-header">
+      <h2>Encoded Output</h2>
+      <span class="badge badge-green">output</span>
+    </div>
+    <div class="panel-body" style="gap:6px">
+      <textarea id="output-b64" readonly placeholder="Re-encoded base64 will appear here…"></textarea>
+      <div class="row" style="flex-shrink:0">
+        <button class="secondary copy-btn" onclick="copyText('output-b64')">Copy</button>
+        <button class="secondary" onclick="sendOutputToInput()">← Send to Input</button>
+        <button class="secondary" onclick="doPackRaw()">Pack Raw JSON</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="status-bar">
+    <span id="global-status">Ready.</span>
+    <span id="global-bytes"></span>
+  </div>
+
+</div>
+
+<script>
+const EXAMPLE = "g6F0BqFkgqJjZMQ4NwHw9Zndg+XrDkoseyJjdmIiOlsxNzIxLjYxNiwyMzAuMDg4LDM3NzEuNDIxLDEzODAuNTQxXX2jc2VkxC4tAfD1md2D5esOJiJ7InNlbDIiOlsiazNodk0tb3dzeDRNV3B0eDV5QlAxIl19omV0gqJjZACjc2VkAA==";
+
+let lastDecoded = null;
+let lastDecodedRaw = null;
+let showInternal = true;
+
+function toggleInternal() {
+  showInternal = !showInternal;
+  const btn = document.getElementById('toggle-internal-btn');
+  btn.textContent = showInternal ? 'Hide internal' : 'Show internal';
+  btn.style.color = showInternal ? '' : 'var(--col-meta-key)';
+  if (lastDecoded) {
+    const treeEl = document.getElementById('output-json');
+    treeEl.innerHTML = renderJson(lastDecoded);
+    wirePreviewBytes(lastDecoded, treeEl);
+  }
+}
+
+// ── key classification ────────────────────────────────────────────────────────
+const META_KEYS    = new Set(['_type','_raw_b64','_json_offset','_key_order']);
+const PREVIEW_KEYS = new Set(['preview']);
+const JSON_KEYS    = new Set(['json']);
+const HEX_KEYS     = new Set(['hex']);
+
+function keyRole(k) {
+  if (META_KEYS.has(k))    return 'meta';
+  if (PREVIEW_KEYS.has(k)) return 'preview';
+  if (JSON_KEYS.has(k))    return 'json';
+  if (HEX_KEYS.has(k))     return 'hex';
+  return 'msg';
+}
+
+const ANNOTATIONS = {
+  msg:     { cls: 'jt-ann-msg',     label: 'msgpack',  tip: 'Original field decoded directly from the msgpack wire format.' },
+  meta:    { cls: 'jt-ann-meta',    label: 'internal', tip: 'Decoder bookkeeping — needed for lossless re-encode. Do not delete.' },
+  preview: { cls: 'jt-ann-preview', label: 'editable binary', tip: 'Raw binary as escaped text.\nEdit ASCII strings here (\\xNN = one byte).\nLength-prefix bytes are auto-corrected on encode.' },
+  json:    { cls: 'jt-ann-json',    label: 'embedded json', tip: 'JSON that was embedded inside a binary blob.\nEdit this object to change the JSON payload.' },
+  hex:     { cls: 'jt-ann-hex',     label: 'hex dump', tip: 'Hex representation of the raw blob bytes.\nAlternative to editing "preview".' },
+};
+
+function esc(s) {
+  return String(s)
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;');
+}
+
+// ── preview string renderer ───────────────────────────────────────────────────
+function renderPreviewString(s) {
+  // Split into alternating text / \xNN tokens
+  const parts = s.split(/(\\x[0-9a-fA-F]{2})/);
+
+  // Build a flat list of all bytes (non-printable \xNN AND printable chars each as 1 byte)
+  // so we can show surrounding context in the popup.
+  const allBytes = []; // {hex, isPrintable, char}
+  for (const p of parts) {
+    if (/^\\x[0-9a-fA-F]{2}$/.test(p)) {
+      const h = p.slice(2);
+      allBytes.push({ hex: h, isPrintable: false, char: null });
+    } else {
+      for (const ch of p) {
+        const code = ch.charCodeAt(0);
+        allBytes.push({ hex: code.toString(16).padStart(2,'0'), isPrintable: true, char: ch });
+      }
+    }
+  }
+
+  // Render: for \xNN tokens embed their index into allBytes so popup can find context
+  let html = '';
+  let byteIdx = 0;
+  for (const p of parts) {
+    if (/^\\x[0-9a-fA-F]{2}$/.test(p)) {
+      html += `<span class="px-byte" data-bidx="${byteIdx}">${esc(p)}</span>`;
+      byteIdx++;
+    } else if (p.length) {
+      html += `<span style="color:var(--col-preview-val)">${esc(p)}</span>`;
+      byteIdx += p.length;
+    }
+  }
+  return html;
+}
+
+// ── coloured JSON renderer ─────────────────────────────────────────────────────
+function renderJson(obj, indent=0, parentRole='msg') {
+  const pad = '  '.repeat(indent);
+  const pad1 = '  '.repeat(indent + 1);
+
+  if (obj === null) return `<span class="jt-val-null">null</span>`;
+  if (typeof obj === 'boolean') return `<span class="jt-val-bool">${obj}</span>`;
+  if (typeof obj === 'number')  return `<span class="jt-val-number">${obj}</span>`;
+  if (typeof obj === 'string') {
+    if (parentRole === 'preview') return renderPreviewString(obj);
+
+    const valCls = parentRole === 'meta' ? 'jt-val-meta'
+                 : parentRole === 'json' ? 'jt-val-json'
+                 : 'jt-val-string';
+    return `<span class="${valCls}">"${esc(obj)}"</span>`;
+  }
+
+  if (Array.isArray(obj)) {
+    if (obj.length === 0) return `<span class="jt-brace">[]</span>`;
+    const items = obj.map(v => pad1 + renderJson(v, indent+1, parentRole));
+    return `<span class="jt-brace">[</span>\n${items.join('<span class="jt-comma">,</span>\n')}\n${pad}<span class="jt-brace">]</span>`;
+  }
+
+  if (typeof obj === 'object') {
+    let entries = Object.entries(obj);
+    if (!showInternal) entries = entries.filter(([k]) => keyRole(k) !== 'meta');
+    if (entries.length === 0) return `<span class="jt-brace">{}</span>`;
+
+    const lines = entries.map(([k, v]) => {
+      const role = keyRole(k);
+      const ann  = ANNOTATIONS[role];
+      const keyCls = `jt-key-${role}`;
+      const annHtml = ann
+        ? `<span class="jt-ann ${ann.cls}">${ann.label}<span class="tip">${esc(ann.tip)}</span></span>`
+        : '';
+      const valHtml = renderJson(v, indent+1, role);
+      return `${pad1}<span class="${keyCls}">"${esc(k)}"</span>${annHtml}<span class="jt-colon">: </span>${valHtml}`;
+    });
+
+    return `<span class="jt-brace">{</span>\n${lines.join('<span class="jt-comma">,</span>\n')}\n${pad}<span class="jt-brace">}</span>`;
+  }
+
+  return esc(String(obj));
+}
+
+// ── status / tabs ─────────────────────────────────────────────────────────────
+function setStatus(id, msg, ok) {
+  const el = document.getElementById(id);
+  el.textContent = msg;
+  el.className = ok ? 'ok' : (ok === false ? 'err' : '');
+}
+
+function switchTab(id) {
+  const ids = ['json-view','hex-view','tree-view'];
+  document.querySelectorAll('.tab').forEach((t,i) => t.classList.toggle('active', ids[i]===id));
+  document.querySelectorAll('.tab-content').forEach(c => c.classList.toggle('active', c.id===id));
+}
+
+// ── decode ─────────────────────────────────────────────────────────────────────
+async function doDecode() {
+  const b64 = document.getElementById('input-b64').value.trim();
+  if (!b64) return;
+  setStatus('decode-status', 'Decoding…', null);
+  try {
+    const r = await fetch('/api/decode', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({data: b64})
+    });
+    const j = await r.json();
+    if (j.error) { setStatus('decode-status', j.error, false); return; }
+    lastDecoded = j.decoded;
+    lastDecodedRaw = JSON.stringify(j.decoded, null, 2);
+
+    // colour view
+    const treeEl = document.getElementById('output-json');
+    treeEl.innerHTML = renderJson(j.decoded);
+    wirePreviewBytes(j.decoded, treeEl);
+
+    // hex tab
+    renderHex(j.hex);
+    document.getElementById('hex-bytes').textContent = j.bytes + ' bytes';
+
+    // fields tab
+    renderFields(j.decoded);
+
+    setStatus('decode-status', '✓ OK', true);
+    document.getElementById('global-status').textContent = 'Decoded successfully.';
+    document.getElementById('global-bytes').textContent = j.bytes + ' raw bytes';
+  } catch(e) {
+    setStatus('decode-status', e.message, false);
+  }
+}
+
+function renderHex(hex) {
+  const el = document.getElementById('hex-out');
+  let html = '';
+  for (let i = 0; i < hex.length; i += 2) {
+    const byte = hex.slice(i,i+2);
+    const val = parseInt(byte,16);
+    const printable = val >= 0x20 && val < 0x7f;
+    html += `<span title="0x${byte} @ ${i/2}">${printable ? String.fromCharCode(val) : '·'}</span>`;
+    if ((i/2+1) % 32 === 0) html += '\n';
+  }
+  el.innerHTML = html;
+}
+
+function blobPreview(v) {
+  if (v && typeof v === 'object' && v._type === 'blob') {
+    if (v.preview) return v.preview.slice(0, 120);
+    if (v.hex)     return v.hex.slice(0, 120);
+    if (v.json)    return JSON.stringify(v.json).slice(0, 120);
+  }
+  if (typeof v === 'object') return JSON.stringify(v).slice(0, 120);
+  return String(v);
+}
+
+function renderFields(obj, prefix='', container=null) {
+  const list = container || document.getElementById('field-list');
+  if (!container) list.innerHTML = '';
+  if (typeof obj !== 'object' || obj === null) return;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k.startsWith('_')) continue;
+    const key  = prefix ? `${prefix}.${k}` : k;
+    const role = keyRole(k);
+    const item = document.createElement('div');
+    item.className = 'layer-item';
+    const type    = Array.isArray(v) ? 'array' : (v && typeof v === 'object' ? (v._type || 'object') : typeof v);
+    const preview = blobPreview(v);
+    const copyVal = v && typeof v === 'object' && v._type === 'blob'
+      ? (v.preview || v.hex || '') : JSON.stringify(v);
+
+    // colour the key chip based on role
+    const roleColors = { msg:'var(--col-msgpack-key)', preview:'var(--col-preview-key)', json:'var(--col-json-key)', hex:'var(--col-hex-key)', meta:'var(--col-meta-key)' };
+    const keyColor = roleColors[role] || 'var(--text)';
+
+    item.innerHTML = `
+      <span class="layer-name" style="color:${keyColor}">${key}</span>
+      <span class="layer-type">[${type}]</span>
+      <span class="layer-val">${esc(preview)}</span>
+      <button class="copy-btn" onclick="navigator.clipboard.writeText(${JSON.stringify(copyVal)})">copy</button>`;
+    list.appendChild(item);
+    if (v && typeof v === 'object' && !v._type) renderFields(v, key, list);
+    else if (v && v._type === 'blob' && v.json) renderFields(v.json, key+'.json', list);
+  }
+}
+
+// ── editor ─────────────────────────────────────────────────────────────────────
+function sendToEditor() {
+  if (!lastDecodedRaw) return;
+  document.getElementById('edit-json').value = lastDecodedRaw;
+  setStatus('edit-status', 'Loaded — edit then Encode', null);
+}
+
+function copyRawJson() {
+  if (!lastDecodedRaw) return;
+  navigator.clipboard.writeText(lastDecodedRaw).then(() => {
+    document.getElementById('global-status').textContent = 'Raw JSON copied.';
+  });
+}
+
+function formatEdit() {
+  try {
+    const obj = JSON.parse(document.getElementById('edit-json').value);
+    document.getElementById('edit-json').value = JSON.stringify(obj, null, 2);
+    setStatus('edit-status', '✓ Formatted', true);
+  } catch(e) {
+    setStatus('edit-status', 'Invalid JSON: '+e.message, false);
+  }
+}
+
+async function doEncode() {
+  const raw = document.getElementById('edit-json').value.trim();
+  if (!raw) return;
+  let obj;
+  try { obj = JSON.parse(raw); } catch(e) { setStatus('edit-status', 'Invalid JSON: '+e.message, false); return; }
+  setStatus('edit-status', 'Encoding…', null);
+  try {
+    const r = await fetch('/api/encode', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({data: obj})
+    });
+    const j = await r.json();
+    if (j.error) { setStatus('edit-status', j.error, false); return; }
+    document.getElementById('output-b64').value = j.encoded;
+    setStatus('edit-status', '✓ Encoded', true);
+    document.getElementById('global-status').textContent = 'Re-encoded successfully.';
+  } catch(e) { setStatus('edit-status', e.message, false); }
+}
+
+async function doPackRaw() {
+  const raw = document.getElementById('edit-json').value.trim();
+  if (!raw) return;
+  let obj;
+  try { obj = JSON.parse(raw); } catch(e) { setStatus('edit-status', 'Invalid JSON: '+e.message, false); return; }
+  try {
+    const r = await fetch('/api/pack_raw', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({data: obj})
+    });
+    const j = await r.json();
+    if (j.error) { setStatus('edit-status', j.error, false); return; }
+    document.getElementById('output-b64').value = j.encoded;
+    setStatus('edit-status', '✓ Packed (raw)', true);
+  } catch(e) { setStatus('edit-status', e.message, false); }
+}
+
+function sendOutputToInput() {
+  document.getElementById('input-b64').value = document.getElementById('output-b64').value;
+  document.getElementById('global-status').textContent = 'Output sent to input — click Decode.';
+}
+
+function copyText(id) {
+  navigator.clipboard.writeText(document.getElementById(id).value).then(() => {
+    document.getElementById('global-status').textContent = 'Copied to clipboard.';
+  });
+}
+
+function clearAll() {
+  ['input-b64','edit-json','output-b64'].forEach(id => document.getElementById(id).value = '');
+  document.getElementById('output-json').innerHTML = '<span style="color:var(--muted)">Decoded output will appear here…</span>';
+  document.getElementById('hex-out').innerHTML = '';
+  document.getElementById('field-list').innerHTML = '';
+  lastDecoded = null; lastDecodedRaw = null;
+}
+
+function loadExample() {
+  document.getElementById('input-b64').value = EXAMPLE;
+  doDecode();
+}
+
+document.getElementById('input-b64').addEventListener('keydown', e => { if (e.ctrlKey && e.key==='Enter') doDecode(); });
+document.getElementById('edit-json').addEventListener('keydown', e => { if (e.ctrlKey && e.key==='Enter') doEncode(); });
+
+// ── \xNN hex popup ────────────────────────────────────────────────────────────
+// allBytesMap: keyed by a unique preview-field id, holds the flat bytes array
+// so the popup can find surrounding context from data-bidx.
+const allBytesMap = {};
+let previewIdCounter = 0;
+
+// Called after renderJson — attach byte arrays to .px-preview-root elements
+function attachPreviewBytes(previewStr, rootEl) {
+  const parts = previewStr.split(/(\\x[0-9a-fA-F]{2})/);
+  const bytes = [];
+  for (const p of parts) {
+    if (/^\\x[0-9a-fA-F]{2}$/.test(p)) {
+      const h = p.slice(2);
+      bytes.push({ hex: h, isPrintable: false, char: null, isEscaped: true });
+    } else {
+      for (const ch of p) {
+        bytes.push({ hex: ch.charCodeAt(0).toString(16).padStart(2,'0'), isPrintable: true, char: ch, isEscaped: false });
+      }
+    }
+  }
+  const id = ++previewIdCounter;
+  allBytesMap[id] = bytes;
+  rootEl.querySelectorAll('.px-byte').forEach(span => {
+    span.dataset.pid = id;
+  });
+}
+
+// Walk the decoded object and wire up all preview strings after render
+function wirePreviewBytes(obj, root) {
+  if (!obj || typeof obj !== 'object') return;
+  for (const [k, v] of Object.entries(obj)) {
+    if (k === 'preview' && typeof v === 'string') {
+      // find the span group for this preview value in the rendered tree
+      root.querySelectorAll('.px-byte:not([data-pid])').forEach(span => {
+        // will be assigned in bulk below
+      });
+      attachPreviewBytes(v, root);
+    } else if (typeof v === 'object') {
+      wirePreviewBytes(v, root);
+    }
+  }
+}
+
+const popup = document.getElementById('hex-popup');
+let pinnedSpan = null;
+let hideTimer = null;
+
+function positionPopup(x, y) {
+  const pw = 300, ph = 110;
+  let lx = x + 16, ly = y - ph - 10;
+  if (lx + pw > window.innerWidth - 8) lx = x - pw - 8;
+  if (ly < 8) ly = y + 20;
+  popup.style.left = lx + 'px';
+  popup.style.top  = ly + 'px';
+}
+
+function buildPopupHTML(span) {
+  const pid  = parseInt(span.dataset.pid);
+  const bidx = parseInt(span.dataset.bidx);
+  const bytes = allBytesMap[pid] || [];
+  const hex  = bytes[bidx] ? bytes[bidx].hex : span.textContent.slice(2);
+  const dec  = parseInt(hex, 16);
+  const isPrintable = dec >= 0x20 && dec < 0x7f;
+  const ascii = isPrintable ? String.fromCharCode(dec) : null;
+
+  // Context: up to 5 bytes before, current, up to 5 after
+  const CTX = 5;
+  const start = Math.max(0, bidx - CTX);
+  const end   = Math.min(bytes.length, bidx + CTX + 1);
+  const ctxBytes = bytes.slice(start, end);
+
+  const ctxHtml = ctxBytes.map((b, i) => {
+    const absIdx = start + i;
+    const isCur = absIdx === bidx;
+    const color = isCur ? 'var(--col-preview-key)' : (b.isPrintable ? 'var(--col-preview-val)' : '#6e7681');
+    const weight = isCur ? '700' : '400';
+    const bg = isCur ? 'rgba(240,136,62,.18)' : 'transparent';
+    return `<span style="color:${color};font-weight:${weight};background:${bg};padding:1px 3px;border-radius:3px">${b.hex}</span>`;
+  }).join(' ');
+
+  const asciiLine = ctxBytes.map((b, i) => {
+    const absIdx = start + i;
+    const isCur = absIdx === bidx;
+    const ch = b.isPrintable ? esc(b.char) : '·';
+    const color = isCur ? 'var(--col-preview-key)' : (b.isPrintable ? 'var(--col-preview-val)' : '#484f58');
+    const weight = isCur ? '700' : '400';
+    return `<span style="color:${color};font-weight:${weight}">${ch} </span>`;
+  }).join('');
+
+  return `
+    <div style="margin-bottom:6px">
+      <div class="hp-label" style="margin-bottom:4px">context (±5 bytes)</div>
+      <div style="font-family:var(--font-mono);font-size:13px;letter-spacing:.12em;line-height:1.8">${ctxHtml}</div>
+      <div style="font-family:var(--font-mono);font-size:12px;color:var(--muted);margin-top:1px">${asciiLine}</div>
+    </div>
+    <div class="hp-row" style="border-top:1px solid var(--border);padding-top:6px;margin-top:2px">
+      <div><div class="hp-label">hex</div><div class="hp-hex">${hex}</div></div>
+      <div><div class="hp-label">dec</div><div class="hp-dec">${dec}</div></div>
+      <div><div class="hp-label">ascii</div><div class="hp-ascii">${isPrintable ? ascii : '<span style="color:var(--muted)">·</span>'}</div></div>
+      <div><div class="hp-label">escape</div><div class="hp-esc">\\x${hex}</div></div>
+    </div>`;
+}
+
+function showPopup(span, x, y) {
+  clearTimeout(hideTimer);
+  popup.innerHTML = buildPopupHTML(span);
+  positionPopup(x, y);
+  popup.style.display = 'block';
+}
+
+function scheduleHide() {
+  hideTimer = setTimeout(() => {
+    if (!pinnedSpan) popup.style.display = 'none';
+  }, 120);
+}
+
+// Use mouseover/mouseout on the whole page (not just the tree div)
+// so the popup can be hovered without closing
+document.addEventListener('mouseover', e => {
+  // entering a byte span
+  const span = e.target.closest('.px-byte');
+  if (span && !pinnedSpan) {
+    clearTimeout(hideTimer);
+    showPopup(span, e.clientX, e.clientY);
+    return;
+  }
+  // entering the popup itself — keep it open
+  if (e.target.closest('#hex-popup')) {
+    clearTimeout(hideTimer);
+  }
+});
+
+document.addEventListener('mousemove', e => {
+  if (pinnedSpan) return;
+  const span = e.target.closest('.px-byte');
+  if (span && popup.style.display === 'block') positionPopup(e.clientX, e.clientY);
+});
+
+document.addEventListener('mouseout', e => {
+  if (pinnedSpan) return;
+  const span = e.target.closest('.px-byte');
+  const toPopup = e.relatedTarget && e.relatedTarget.closest('#hex-popup');
+  if (span && !toPopup) scheduleHide();
+  // leaving popup but not entering a byte span
+  const fromPopup = e.target.closest('#hex-popup');
+  const toSpan    = e.relatedTarget && e.relatedTarget.closest('.px-byte');
+  if (fromPopup && !toSpan) scheduleHide();
+});
+
+// Click a byte span to pin the popup
+document.addEventListener('click', e => {
+  const span = e.target.closest('.px-byte');
+  if (span) {
+    if (pinnedSpan === span) {
+      span.classList.remove('pinned');
+      pinnedSpan = null;
+      popup.style.display = 'none';
+    } else {
+      if (pinnedSpan) pinnedSpan.classList.remove('pinned');
+      pinnedSpan = span;
+      span.classList.add('pinned');
+      showPopup(span, e.clientX, e.clientY);
+    }
+    e.stopPropagation();
+    return;
+  }
+  // click outside — unpin
+  if (pinnedSpan && !e.target.closest('#hex-popup')) {
+    pinnedSpan.classList.remove('pinned');
+    pinnedSpan = null;
+    popup.style.display = 'none';
+  }
+});
+
+document.addEventListener('keydown', e => {
+  if (e.key === 'Escape' && pinnedSpan) {
+    pinnedSpan.classList.remove('pinned');
+    pinnedSpan = null;
+    popup.style.display = 'none';
+  }
+});
+</script>
+
+<div id="hex-popup"></div>
+</body>
+</html>
